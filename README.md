@@ -20,7 +20,30 @@ selection. Uncertainty comes from a bootstrap clustered by city-day, because
 all brackets of one day settle on the same temperature. Full write-up in the
 docstring of [`maker_edge.py`](src/kalshi_trader/analysis/maker_edge.py).
 
-**Results:** [`reports/weather_maker_edge.md`](reports/weather_maker_edge.md).
+**Results** (15.1M trades, 7 cities, Dec 2025 to Dec 2026; full tables in
+[`reports/weather_maker_edge.md`](reports/weather_maker_edge.md)):
+
+* The maker edge is real but thin: **+0.61c per contract** after fees
+  (95% CI +0.47c to +0.72c), about 0.9% of capital per fill. It is positive in
+  every quarter, drifting down from ~0.9c to ~0.5c.
+* It comes entirely from **takers buying cheap contracts**. Makers earned
+  +0.9c to +1.9c per contract when the taker paid under 50c, and *lost*
+  0.3c to 0.9c when the taker bought favorites (50c to 95c). That is the
+  favorite-longshot bias: cheap brackets settle YES less often than priced
+  (e.g. 5c to 10c contracts won 6.2% of the time vs 7.9% implied).
+* Two thirds of maker dollars are in contracts priced 5c or less, mostly
+  near-decided brackets late in the day, where queues are deep and the return
+  on capital is under 1%. Excluding prices below 3c or above 97c leaves
+  +0.48c (CI +0.22c to +0.70c).
+* Adverse selection is small on average (5-minute mark-out +0.06c) but shows
+  up where you'd expect: local 3 to 4 PM and 11 PM (observations of the
+  daily high), day-ahead trading (edge +0.04c), and in Denver and
+  Philadelphia (edge not distinguishable from zero).
+
+**Caveats.** This is the average *filled* resting order. A newcomer sits
+behind existing queue and is more likely to be filled exactly when price
+moves through them, so expect less. Liquidity-incentive rebates (which end
+Jan 1, 2027) are not counted.
 
 **Next:** design for a quote kill switch and hedging in
 [`docs/kill_switch_and_hedging.md`](docs/kill_switch_and_hedging.md).

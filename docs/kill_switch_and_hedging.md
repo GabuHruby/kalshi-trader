@@ -6,8 +6,10 @@ first; the numbers referenced here come from it.
 ## 0. The constraint that shapes everything
 
 Market making means resting limit orders that someone else chooses when to
-hit. The historical check says the average resting order made money, but the
-losing fills cluster in specific windows (see section 1). Pulling quotes in
+hit. The historical check says the average resting order made money (+0.61c per
+contract over 15.1M trades), but the losing fills cluster in specific
+windows: local 4 PM and 11 PM, day-ahead trading (24 to 48 h before close,
+where the edge is roughly zero), and two cities (Denver, Philadelphia). Pulling quotes in
 those windows takes seconds, not minutes, so **a kill switch only works if
 order placement and cancellation are automated.** That conflicts with the
 project rule "execution is manual until there is a track record."
@@ -37,8 +39,8 @@ recorded data and every firing is logged with its reason.
 
 | # | Trigger | Scope | Why it matters for weather | Initial rule (to tune on paper) |
 |---|---------|-------|----------------------------|---------------------------------|
-| 1 | **Observation releases** | event | The daily high is *observed* during the afternoon; ASOS hourly reports land around :51 to :56 past each hour, with 5-minute data in between. When the running max crosses a bracket edge, that bracket is decided and anyone still quoting it gets picked off. The UTC-hour cut in the report should show this as negative 5-minute mark-outs in local afternoon hours. | Cancel quotes on brackets within 2°F of the running observed max from :50 to :58, and permanently on brackets the max has passed. |
-| 2 | **Forecast model runs** | event | NBM and HRRR update hourly, GFS 4x daily, ECMWF 2x daily. Bots re-price within seconds of new guidance. | Cancel in a window around each expected release; *learn* the windows from mark-outs by minute-of-hour rather than hard-coding them. |
+| 1 | **Observation releases** | event | The daily high is *observed* during the afternoon; ASOS hourly reports land around :51 to :56 past each hour, with 5-minute data in between. When the running max crosses a bracket edge, that bracket is decided and anyone still quoting it gets picked off. In the data, 5-minute mark-outs turn negative from local 3 to 4 PM (-0.10c, -0.20c) and maker P&L at 4 PM drops to a third of the morning level. Local 11 PM is the worst hour of the day (maker -0.16c, mark-out -0.45c), plausibly the final hourly observations before close. | Cancel quotes on brackets within 2°F of the running observed max from :50 to :58, and permanently on brackets the max has passed. |
+| 2 | **Forecast model runs** | event | NBM and HRRR update hourly, GFS 4x daily, ECMWF 2x daily. Bots re-price within seconds of new guidance. Day-ahead trading (24 to 48 h to close), when price is driven by forecasts not observations, shows a maker edge of only +0.04c: the forecast-driven window is where quotes earn nothing. | Cancel in a window around each expected release; *learn* the windows from mark-outs by minute-of-hour rather than hard-coding them. |
 | 3 | **Trade burst** | market / event | A burst of one-sided taker volume is the footprint of someone with news. | Volume in last 60 s > 5x the rolling 1 h median, or > 80% one-sided: cancel that market, 2 min cool-down. |
 | 4 | **Book move** | event | If neighbors' mids move, ours is stale even if nobody traded our market yet. Brackets of one city-day share one temperature. | Event-level implied mean temperature (from bracket mids) moves > 1°F in 2 min: cancel the event. |
 | 5 | **Toxic fills** | event | Getting filled on several brackets in the same direction within seconds means our fair value is wrong. | 3+ fills in 30 s, or 5-minute mark-out of our own fills worse than -3c on a rolling basis: cancel event, cool-down 10 min. |
@@ -78,8 +80,8 @@ because we stay the maker.
 ### 2b. Active hedging by taking (mostly not feasible)
 
 Crossing the spread to hedge pays the taker fee, up to 1.75c per contract at
-50c, plus half the spread. The historical maker edge is on the order of
-1c per contract, so routine taker hedging would erase it. Keep it for
+50c, plus half the spread. The historical maker edge is +0.61c per
+contract on average, so routine taker hedging would erase it. Keep it for
 emergencies only (e.g. a large position when trigger 1 fires).
 
 ### 2c. Across venues (not feasible now)

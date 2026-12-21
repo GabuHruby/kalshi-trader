@@ -16,14 +16,27 @@ from kalshi_trader.analysis import maker_edge as me
 
 
 def load(cache: Path) -> tuple[pd.DataFrame, pd.DataFrame, dict]:
-    markets, trades, fees = [], [], {}
+    """Load the cache one market file at a time into compact dtypes.
+
+    A year of seven cities is ~5 GB of JSON; building one giant list of dicts
+    runs out of memory, so each file is normalised on its own and only the
+    columns the analysis needs are kept.
+    """
+    markets, frames, fees = [], [], {}
     for sdir in sorted(p for p in cache.iterdir() if (p / "markets.json").exists()):
         meta = json.loads((sdir / "series.json").read_text())
         fees[sdir.name] = (meta.get("fee_type"), meta.get("fee_multiplier"))
         markets += json.loads((sdir / "markets.json").read_text())
-        for f in (sdir / "trades").glob("*.json"):
-            trades += json.loads(f.read_text())
-    return me.normalize_trades(trades), me.normalize_markets(markets), fees
+        for f in sorted((sdir / "trades").glob("*.json")):
+            raw = json.loads(f.read_text())
+            if raw:
+                t = me.normalize_trades(raw).drop(columns="trade_id")
+                t["taker_side"] = t["taker_side"].astype("category")
+                frames.append(t)
+    trades = pd.concat(frames, ignore_index=True)
+    trades["ticker"] = trades["ticker"].astype("category")
+    trades["taker_side"] = trades["taker_side"].astype(str)
+    return trades, me.normalize_markets(markets), fees
 
 
 def table(df: pd.DataFrame, cols: list[str]) -> str:
@@ -36,12 +49,14 @@ def main() -> None:
     ap.add_argument("--cache", type=Path, default=Path("data/cache"))
     ap.add_argument("--maker-fee-rate", type=float, default=me.DEFAULT_MAKER_FEE_RATE)
     ap.add_argument("--out", type=Path, default=Path("reports/weather_maker_edge.md"))
+    ap.add_argument("--save-scored", action="store_true", help="pickle the per-trade frame")
     args = ap.parse_args()
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     trades, markets, fees = load(args.cache)
     s = me.add_markouts(me.score_trades(trades, markets, maker_fee_rate=args.maker_fee_rate))
-    s.to_csv(args.cache / "scored_trades.csv.gz", index=False)  # gitignored
+    if args.save_scored:
+        s.to_pickle(args.cache / "scored_trades.pkl")  # gitignored
 
     cols = ["trades", "contracts", "events", "avg_taker_price", "taker_win_rate",
             "maker_net_$", "maker_net_per_contract_c", "maker_return_on_capital",
