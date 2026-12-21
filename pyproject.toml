@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kalshi-trader"
+version = "0.1.0"
+description = "Prediction-market trading research: data, fair-value models, signals, honest backtests."
+requires-python = ">=3.11"
+dependencies = ["numpy>=1.26", "pandas>=2.2", "requests>=2.31", "tabulate>=0.9"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
