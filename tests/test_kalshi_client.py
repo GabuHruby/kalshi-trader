@@ -3,7 +3,7 @@ from kalshi_trader.data.kalshi_client import KalshiClient
 
 class FakeResp:
     def __init__(self, payload, status=200):
-        self._p, self.status_code = payload, status
+        self._p, self.status_code, self.headers = payload, status, {}
 
     def json(self):
         return self._p

@@ -50,6 +50,15 @@ DEFAULT_MAKER_FEE_RATE = 0.0  # weather series carry no maker fee (verify per se
 PRICE_BUCKETS = [0.0, 0.05, 0.10, 0.20, 0.35, 0.50, 0.65, 0.80, 0.90, 0.95, 1.0]
 HOURS_TO_CLOSE_BUCKETS = [0, 1, 3, 6, 12, 24, 48, 24 * 7, float("inf")]
 
+# Local time zone of each city's settlement station, so time-of-day effects
+# (afternoon observations of the daily high) line up across cities.
+SERIES_TZ = {
+    "KXHIGHNY": "America/New_York", "KXHIGHPHIL": "America/New_York",
+    "KXHIGHMIA": "America/New_York", "KXHIGHCHI": "America/Chicago",
+    "KXHIGHAUS": "America/Chicago", "KXHIGHDEN": "America/Denver",
+    "KXHIGHLAX": "America/Los_Angeles",
+}
+
 
 # --------------------------------------------------------------------- fees
 def kalshi_fee(rate: float, price: np.ndarray | float, count: np.ndarray | float):
@@ -135,6 +144,11 @@ def score_trades(
 
     df["hours_to_close"] = (df["close_time"] - df["created_time"]).dt.total_seconds() / 3600
     df["utc_hour"] = df["created_time"].dt.hour
+    df["local_hour"] = df["utc_hour"]  # fallback for unknown series
+    for series, tz in SERIES_TZ.items():
+        m = df["series"].eq(series)
+        if m.any():
+            df.loc[m, "local_hour"] = df.loc[m, "created_time"].dt.tz_convert(tz).dt.hour
     df["month"] = df["created_time"].dt.strftime("%Y-%m")
     df["taker_price_bucket"] = pd.cut(df["taker_price"], PRICE_BUCKETS, include_lowest=True)
     df["hours_to_close_bucket"] = pd.cut(df["hours_to_close"], HOURS_TO_CLOSE_BUCKETS, right=False)

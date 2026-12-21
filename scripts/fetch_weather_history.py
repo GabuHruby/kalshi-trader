@@ -32,10 +32,12 @@ def main() -> None:
     ap.add_argument("--series", nargs="+", default=DEFAULT_SERIES)
     ap.add_argument("--days", type=int, default=365, help="look-back window by close time")
     ap.add_argument("--out", type=Path, default=Path("data/cache"))
+    ap.add_argument("--min-interval", type=float, default=0.1,
+                    help="seconds between requests (keep total under Kalshi's read limit)")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
 
-    client = KalshiClient()
+    client = KalshiClient(min_interval_s=args.min_interval)
     since = datetime.now(tz=timezone.utc) - timedelta(days=args.days)
     for series in args.series:
         sdir = args.out / series

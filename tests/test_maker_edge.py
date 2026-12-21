@@ -75,6 +75,7 @@ def test_maker_pnl_signs_and_zero_sum(markets):
     # maker pays no fee by default, taker always does
     assert (s["maker_fee"] == 0).all() and (s["taker_fee"] > 0).all()
     assert s.loc["1", "hours_to_close"] == pytest.approx(17)
+    assert s.loc["1", "local_hour"] == 7  # 12:00 UTC is 7 AM in New York in January
 
 
 def test_maker_fee_rate_is_applied(markets):

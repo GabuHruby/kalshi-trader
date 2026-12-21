@@ -52,7 +52,7 @@ class KalshiClient:
         self,
         base_url: str = DEFAULT_BASE_URL,
         min_interval_s: float = 0.1,
-        max_retries: int = 5,
+        max_retries: int = 8,
         session: requests.Session | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
@@ -78,7 +78,8 @@ class KalshiClient:
                 continue
             if resp.status_code == 429 or resp.status_code >= 500:
                 log.warning("GET %s -> %d, retry %d", path, resp.status_code, attempt + 1)
-                time.sleep(2**attempt)
+                retry_after = resp.headers.get("Retry-After", "")
+                time.sleep(float(retry_after) if retry_after.isdigit() else min(2**attempt, 30))
                 continue
             resp.raise_for_status()
             return resp.json()

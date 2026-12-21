@@ -64,11 +64,23 @@ def main() -> None:
     if len(longshot):
         ci_l = me.bootstrap_maker_edge(longshot)
         out.append(f"- Selling longshots (taker paid <= 10c): {me.fmt_ci(ci_l)}")
+    # 1c/99c trades are mostly "already decided" contracts late in the day,
+    # where a newcomer would sit at the back of a huge queue. Check the edge
+    # survives without them.
+    mid = s[s["taker_price"].between(0.03, 0.97)]
+    out.append(f"- Excluding prices below 3c or above 97c: {me.fmt_ci(me.bootstrap_maker_edge(mid))}")
+    out += ["", "## Per city (event-clustered bootstrap, cents per contract)"]
+    for series, g in s.groupby("series"):
+        out.append(f"- {series}: {me.fmt_ci(me.bootstrap_maker_edge(g))}")
+    out += ["", "## Per calendar quarter"]
+    for q, g in s.groupby(s["created_time"].dt.tz_localize(None).dt.to_period("Q")):
+        out.append(f"- {q}: {me.fmt_ci(me.bootstrap_maker_edge(g))}")
     sections = [
         ("Overall", me.summarize(s)),
         ("By city (series)", me.summarize(s, "series")),
         ("By price the taker paid (longshot test)", me.summarize(s, "taker_price_bucket")),
         ("By hours to close", me.summarize(s, "hours_to_close_bucket")),
+        ("By local hour of trade (observation timing)", me.summarize(s, "local_hour")),
         ("By UTC hour of trade (forecast-run timing)", me.summarize(s, "utc_hour")),
         ("By month (is the edge decaying?)", me.summarize(s, "month")),
     ]
@@ -77,7 +89,7 @@ def main() -> None:
     out += ["", "## Calibration (YES price vs realized YES rate)", "",
             me.calibration_table(s).round(4).to_markdown()]
     args.out.write_text("\n".join(out) + "\n")
-    print("\n".join(out[:12]))
+    print("\n".join(out[:40]))
 
 
 if __name__ == "__main__":
