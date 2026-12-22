@@ -73,15 +73,19 @@ def parse_trade(raw: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def touch_shrank(old: list | None, new: list) -> bool:
-    """Did a best level lose size on either side? Every trade does this."""
+def may_have_traded(old: list | None, new: list) -> bool:
+    """Did either best level change price or lose size?
+
+    A trade always shrinks a best level. A better price can mean that someone
+    crossed our pretend order, which is settled when the tape is next fetched.
+    """
     if old is None:
         return True
     for before, after in zip(old, new):
-        if before:
-            price, size = before[0]
-            if dict(map(tuple, after)).get(price, 0.0) < size:
-                return True
+        if before and (not after or after[0][0] != before[0][0] or after[0][1] < before[0][1]):
+            return True
+        if after and not before:
+            return True
     return False
 
 
@@ -196,7 +200,7 @@ class Recorder:
                 ticker = entry["ticker"]
                 old = self.books.get(ticker)
                 if book != old:
-                    if touch_shrank(old, book):
+                    if may_have_traded(old, book):
                         self.dirty.add(ticker)
                     self.books[ticker] = changed[ticker] = book
         self.sink({"k": "book", "t": self.clock(), "m": changed})
@@ -237,7 +241,7 @@ class Recorder:
         return False
 
     def next_tape_ticker(self) -> str | None:
-        """Markets whose touch shrank come first, then any not checked for a while."""
+        """Markets that may have traded come first, then any not checked for a while."""
         now = self.clock()
         ready = [t for t in self.dirty if t in self.tape_upto]
         if ready:

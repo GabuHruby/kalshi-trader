@@ -130,11 +130,13 @@ def test_tape_fetch_pages_and_drops_duplicates():
     assert [o["upto"] for o in out] == [START + 9, START + 11]
 
 
-def test_shrinking_touch_flags_a_possible_trade():
+def test_touch_changes_flag_a_possible_trade():
     old = [[[40, 10]], [[58, 10]]]
-    assert not rec.touch_shrank(old, [[[41, 5], [40, 10]], [[58, 12]]])
-    assert rec.touch_shrank(old, [[[40, 9]], [[58, 10]]])
-    assert rec.touch_shrank(old, [[[39, 10]], [[58, 10]]])
+    assert not rec.may_have_traded(old, [[[40, 12], [39, 5]], [[58, 10]]])
+    assert rec.may_have_traded(old, [[[40, 9]], [[58, 10]]])
+    assert rec.may_have_traded(old, [[[39, 10]], [[58, 10]]])
+    assert rec.may_have_traded(old, [[[41, 5], [40, 10]], [[58, 10]]])
+    assert rec.may_have_traded(old, [[], [[58, 10]]])
 
 
 def test_truncated_recording_keeps_later_files(tmp_path):
