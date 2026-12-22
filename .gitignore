@@ -5,3 +5,5 @@ __pycache__/
 .venv/
 data/raw/
 data/cache/
+data/live/
+data/paper_logs/
