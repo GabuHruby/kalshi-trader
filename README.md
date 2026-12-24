@@ -87,7 +87,7 @@ src/kalshi_trader/analysis/   research analyses (pure functions, tested)
 src/kalshi_trader/paper/      live recorder, simulated exchange, strategy, kill switch
 scripts/                      CLI entry points
 reports/                      generated results
-deploy/                       server setup for the recorder
+deploy/                       setup scripts for the recorder (macOS, Ubuntu)
 docs/                         design notes
 tests/                        pytest suite
 ```
