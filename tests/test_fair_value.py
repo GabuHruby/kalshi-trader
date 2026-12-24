@@ -207,6 +207,12 @@ def test_blend_ignores_a_useless_model():
     assert abs(b) < 0.2 and a == pytest.approx(1.0, abs=0.25)
 
 
+def test_sharpened_market_control_contains_no_model():
+    df = _events()
+    other = df.assign(p_model=np.random.default_rng(5).dirichlet([1, 1, 1], 400).ravel())
+    pd.testing.assert_series_equal(fv.add_blend(df)["p_sharp"], fv.add_blend(other)["p_sharp"])
+
+
 def test_blend_is_walk_forward():
     df = _events()
     base = fv.add_blend(df)

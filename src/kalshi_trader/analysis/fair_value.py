@@ -13,6 +13,9 @@ does not?". Both sides are judged at the same instant, walk-forward:
   sum to 1 (raw mids sum to slightly more).
 * **Blend.** log p = a log(market) + b log(model) + const, with a and b fitted
   on past days only. If ``b`` is about 0 the model adds nothing to the price.
+* **Sharpened market.** The same with ``b = 0``. Kalshi's cheap brackets are
+  overpriced, so ``a > 1`` alone improves on the raw price. The model's own
+  contribution is the blend against *this*, not against the raw market.
 * **Uncertainty.** Bootstrap over calendar *dates*: brackets of one day are
   mutually exclusive, the four snapshots overlap, and cities share weather.
 """
@@ -104,13 +107,14 @@ def walk_forward(
         model = HighModel.fit(train, hyper)
         parts.append(g.assign(
             p_model=model.bracket_probs(g, g["lo"], g["hi"]),
+            model_mean=model.params(g)[0],
             p_nbm=raw_nbm_probs(g, g["lo"], g["hi"]),
         ))
     out = pd.concat(parts, ignore_index=True)
     mid = ((out["bid"] + out["ask"]) / 2).clip(lower=0.005)
     out["p_market"] = mid / mid.groupby(out["event_ticker"]).transform("sum")
     out["snapshot"] = snap.name
-    return out
+    return out.merge(obs[["station", "target_date", "high_f"]], on=["station", "target_date"], how="left")
 
 
 # -------------------------------------------------------------------- blend
@@ -123,10 +127,10 @@ def pool(p_market, p_model, event: pd.Series, a: float, b: float) -> np.ndarray:
     return (raw / raw.groupby(event).transform("sum")).to_numpy()
 
 
-def fit_pool(df: pd.DataFrame, columns: tuple[str, str] = ("p_market", "p_model")) -> tuple[float, float]:
+def fit_pool(df: pd.DataFrame, use_model: bool = True) -> tuple[float, float]:
     """Weights (a, b) that maximise the likelihood of the winning brackets."""
     code = pd.factorize(df["event_ticker"])[0]
-    x = np.column_stack([_log(df[c]) for c in columns])
+    x = np.column_stack([_log(df["p_market"]), _log(df["p_model"]) * use_model])
     won, n = df["won"].to_numpy(bool), code.max() + 1
 
     def loss(w: np.ndarray) -> tuple[float, np.ndarray]:
@@ -144,18 +148,22 @@ def fit_pool(df: pd.DataFrame, columns: tuple[str, str] = ("p_market", "p_model"
 
 
 def add_blend(df: pd.DataFrame, min_days: int = 60) -> pd.DataFrame:
-    """Walk-forward blend, refitted monthly. NaN until ``min_days`` have passed."""
+    """Walk-forward ``p_blend`` and ``p_sharp`` (market only), refitted monthly.
+
+    NaN until ``min_days`` have passed.
+    """
     df = df.sort_values("target_date").reset_index(drop=True)
-    df["p_blend"] = np.nan
+    df["p_blend"] = df["p_sharp"] = np.nan
     first = df["target_date"].min() + pd.Timedelta(days=min_days)
     for month, idx in df.groupby(df["target_date"].dt.to_period("M")).groups.items():
         start = month.start_time
         past = df[df["target_date"] <= start - pd.Timedelta(days=2)]
         if start < first or past.empty:
             continue
-        a, b = fit_pool(past)
         g = df.loc[idx]
-        df.loc[idx, "p_blend"] = pool(g["p_market"], g["p_model"], g["event_ticker"], a, b)
+        for col, use_model in (("p_blend", True), ("p_sharp", False)):
+            a, b = fit_pool(past, use_model)
+            df.loc[idx, col] = pool(g["p_market"], g["p_model"], g["event_ticker"], a, b)
     return df
 
 
@@ -195,6 +203,21 @@ def compare(df: pd.DataFrame, column: str, benchmark: str = "p_market", metric: 
     """Mean score difference; negative means ``column`` beats ``benchmark``."""
     a, b = event_scores(df, column), event_scores(df, benchmark)
     return date_bootstrap((a[metric] - b[metric]).to_numpy(), np.ones(len(a)), a["target_date"])
+
+
+def average_miss(df: pd.DataFrame) -> pd.DataFrame:
+    """Mean absolute error in degrees F: market-implied mean, raw NBM, model.
+
+    The market's mean treats an open-ended bracket as one degree past its edge,
+    which flatters neither side much because those rarely hold much weight.
+    """
+    mid = np.where(np.isinf(df["lo"]), df["hi"] - 0.5,
+                   np.where(np.isinf(df["hi"]), df["lo"] + 0.5, (df["lo"] + df["hi"]) / 2))
+    g = df.assign(w=df["p_market"] * mid).groupby(["snapshot", "event_ticker"], sort=False)
+    e = g.agg(market=("w", "sum"), nbm=("mean", "first"), model=("model_mean", "first"),
+              high=("high_f", "first")).dropna()
+    miss = e[["market", "nbm", "model"]].sub(e["high"], axis=0).abs()
+    return miss.groupby("snapshot", sort=False).mean().assign(city_days=e.groupby("snapshot").size())
 
 
 def calibration(df: pd.DataFrame, column: str) -> pd.DataFrame:

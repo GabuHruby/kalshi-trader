@@ -91,7 +91,7 @@ def main() -> None:
     settled = settled.dropna(subset=["settled_f"])  # Kalshi left it blank before mid-Jan 2026
     agree = (settled["settled_f"].round() == settled["high_f"]).mean()
     late = df.dropna(subset=["p_blend"])
-    base, all_cols = ["p_market", "p_nbm", "p_model"], ["p_market", "p_nbm", "p_model", "p_blend"]
+    base, all_cols = ["p_market", "p_nbm", "p_model"], ["p_market", "p_nbm", "p_model", "p_sharp", "p_blend"]
 
     out = ["# Weather fair-value model: scored against Kalshi", ""]
     out += [f"{df['event_ticker'].nunique():,} city-days, {df['target_date'].min():%Y-%m-%d} to "
@@ -102,6 +102,10 @@ def main() -> None:
     out += ["## All snapshots pooled", "", score_table(df, base).to_markdown(floatfmt=".4f"), "",
             f"With the walk-forward blend (from {late['target_date'].min():%Y-%m-%d}, once it had history to fit on):",
             "", score_table(late, all_cols).to_markdown(floatfmt=".4f"), ""]
+    out += ["`sharp` is the market price corrected for its own bias, with no model in it. So the model's "
+            f"contribution is blend minus sharp: Brier {fv.compare(late, 'p_blend', 'p_sharp')}, "
+            f"log loss {fv.compare(late, 'p_blend', 'p_sharp', 'logloss')}.", "",
+            "## Average miss in degrees F", "", fv.average_miss(df).to_markdown(floatfmt=".2f"), ""]
     out += ["## By snapshot (blend period)", ""]
     for name, g in late.groupby("snapshot", sort=False):
         a, b = fv.fit_pool(g)
@@ -119,7 +123,7 @@ def main() -> None:
         out += [f"### {col.removeprefix('p_')}", "", fv.calibration(df, col).to_markdown(floatfmt=".3f"), ""]
     out += ["## Hypothetical taker trades", "",
             "One contract at the quoted bid/ask whenever fair value beats it by the threshold after fees.", ""]
-    for col, g in (("p_model", df), ("p_blend", late)):
+    for col, g in (("p_model", df), ("p_sharp", late), ("p_blend", late)):
         out += [f"### Using {col.removeprefix('p_')}", "", trade_table(g, col).to_markdown(), ""]
     args.out.write_text("\n".join(out))
     print("\n".join(out))
