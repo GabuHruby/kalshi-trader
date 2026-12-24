@@ -45,6 +45,16 @@ def _to_unix(value: Any) -> int:
     return int(datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp())
 
 
+def _retry_delay(headers: Any, attempt: int) -> float:
+    """Seconds to wait after a 429 or 5xx: what the server asks, else back off."""
+    for name in ("Retry-After", "x-ratelimit-reset"):
+        try:
+            return min(max(float(headers[name]), 0.0) + 0.1, 60.0)
+        except (KeyError, TypeError, ValueError):
+            continue
+    return min(2**attempt, 30)
+
+
 class KalshiClient:
     """Read-only, rate-limited, retrying client for public Kalshi endpoints."""
 
@@ -78,8 +88,7 @@ class KalshiClient:
                 continue
             if resp.status_code == 429 or resp.status_code >= 500:
                 log.warning("GET %s -> %d, retry %d", path, resp.status_code, attempt + 1)
-                retry_after = resp.headers.get("Retry-After", "")
-                time.sleep(float(retry_after) if retry_after.isdigit() else min(2**attempt, 30))
+                time.sleep(_retry_delay(resp.headers, attempt))
                 continue
             resp.raise_for_status()
             return resp.json()
@@ -143,6 +152,47 @@ class KalshiClient:
             for t in self._paginate(path, "trades", {"ticker": ticker}):
                 by_id[t["trade_id"]] = t
         return list(by_id.values())
+
+    def candles(
+        self, series_ticker: str, ticker: str, start_ts: int, end_ts: int,
+        close_ts: int, period_min: int = 60,
+    ) -> list[dict[str, Any]]:
+        """Bid/ask/trade candles of one settled market, live or archived.
+
+        Archived candles name their fields ``close`` where live ones say
+        ``close_dollars``; :func:`candle_quotes` reads both.
+        """
+        params = {"start_ts": start_ts, "end_ts": end_ts, "period_interval": period_min}
+        archived = f"/historical/markets/{ticker}/candlesticks"
+        live = f"/series/{series_ticker}/markets/{ticker}/candlesticks"
+        path = archived if close_ts < self.cutoffs().market_settled_ts else live
+        return self._get(path, params).get("candlesticks") or []
+
+    def event_candles(
+        self, series_ticker: str, event_ticker: str, start_ts: int, end_ts: int,
+        period_min: int = 60,
+    ) -> dict[str, list[dict[str, Any]]]:
+        """Candles of every market of one event in a single request.
+
+        Kalshi serves this only for events not yet archived; archived ones come
+        back empty.
+        """
+        page = self._get(
+            f"/series/{series_ticker}/events/{event_ticker}/candlesticks",
+            {"start_ts": start_ts, "end_ts": end_ts, "period_interval": period_min},
+        )
+        return dict(zip(page.get("market_tickers") or [], page.get("market_candlesticks") or []))
+
+
+def candle_quotes(candle: dict[str, Any]) -> tuple[int, float, float, float]:
+    """(end time, closing YES bid, closing YES ask, volume) of one candle."""
+
+    def close(side: str) -> float:
+        c = candle[side]
+        return float(c["close_dollars"] if "close_dollars" in c else c["close"])
+
+    vol = candle["volume_fp"] if "volume_fp" in candle else candle["volume"]
+    return int(candle["end_period_ts"]), close("yes_bid"), close("yes_ask"), float(vol)
 
 
 def utc_now_ts() -> int:
