@@ -85,6 +85,21 @@ python scripts/record_weather.py            # leave running
 python scripts/run_paper.py                 # writes reports/weather_paper.md
 ```
 
-On a fresh Ubuntu server, [`deploy/setup_recorder.sh`](../deploy/setup_recorder.sh)
-installs the recorder as a service that restarts itself. The smallest size is
-enough. Copy `data/live/` to a laptop with `rsync` to run the report.
+The recorder should run on a machine that is always on, because order books missed
+while it is down cannot be fetched later. The report counts the gaps, and the
+simulator pulls its quotes during them.
+
+**On a Mac** (no admin password needed):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/GabuHruby/kalshi-trader/main/deploy/setup_recorder_mac.sh | bash
+```
+
+This installs to `~/kalshi-recorder`, keeps the Mac awake while recording, and
+restarts the recorder if it stops. After a reboot it starts again once you log
+in. For power cuts, turn on "Start up automatically after a power failure" in
+System Settings > Energy.
+
+**On an Ubuntu server**, run
+[`deploy/setup_recorder.sh`](../deploy/setup_recorder.sh). The smallest size is
+enough.
