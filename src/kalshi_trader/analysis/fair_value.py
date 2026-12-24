@@ -48,7 +48,8 @@ SNAPSHOTS = (
     Snapshot("same day, 03 UTC", 0, 3),
     Snapshot("same day, 09 UTC", 0, 9),
 )
-FCST = ["mean", "sd", "p10", "p25", "p50", "p75", "p90"]
+NS_UTC = "datetime64[ns, UTC]"
+FCST = ["mean", "sd", "p10", "p25", "p50", "p75", "p90", "txn", "t3h_max"]
 
 
 # ------------------------------------------------------------ point in time
@@ -61,7 +62,8 @@ def latest_forecasts(forecasts: pd.DataFrame, days: pd.DataFrame, snap: Snapshot
 
 def quotes_at(quotes: pd.DataFrame, brackets: pd.DataFrame, snap: Snapshot) -> pd.DataFrame:
     """Last hourly bid/ask at or before the snapshot. ``quotes``: ticker, ts, bid, ask."""
-    want = brackets.assign(ts=snap.at(brackets["target_date"]))
+    want = brackets.assign(ts=snap.at(brackets["target_date"]).astype(NS_UTC))
+    quotes = quotes.assign(ts=quotes["ts"].astype(NS_UTC))  # merge_asof needs equal units
     return pd.merge_asof(
         want.sort_values("ts"), quotes.sort_values("ts"), on="ts", by="ticker",
         direction="backward", tolerance=pd.Timedelta(hours=6),

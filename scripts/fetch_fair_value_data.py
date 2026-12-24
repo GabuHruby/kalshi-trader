@@ -25,7 +25,7 @@ import pandas as pd
 import requests
 
 from kalshi_trader.data.kalshi_client import KalshiClient, _to_unix, candle_quotes
-from kalshi_trader.data.nbm import CYCLES, NbmArchive, parse_block, to_record
+from kalshi_trader.data.nbm import CYCLES, NbmArchive
 from kalshi_trader.data.stations import STATIONS
 
 log = logging.getLogger("fetch")
@@ -46,15 +46,13 @@ def fetch_forecasts(out: Path, start: date, end: date, workers: int) -> None:
             day, cycle = job
             rows, missing = [], 0
             for s in STATIONS:
-                got = archive.block(s.nbm, day, cycle)
-                if got is None:
-                    missing += 1
-                    continue
                 try:
-                    rows += [to_record(f) for f in parse_block(*got)]
+                    got = archive.forecasts(s.nbm, s.tz, day, cycle)
                 except ValueError as exc:
                     log.warning("unparseable block: %s", exc)
-                    missing += 1
+                    got = []
+                rows += got
+                missing += not got
             return rows, missing
 
         jobs = [(d.date(), c) for d in group for c in CYCLES]

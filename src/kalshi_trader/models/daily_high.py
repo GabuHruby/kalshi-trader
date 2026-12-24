@@ -9,8 +9,13 @@ its fair value is the probability of that. We get it in two steps:
    a mean, a spread and percentiles, then correct its systematic errors using
    past forecast/outcome pairs. The high is modelled as a Student-t variable
 
-       T ~ center + bias[station] + season(day of year) + scale * t(nu)
-       log(scale) = a + b * log(NBM spread) + extra[station]
+       T ~ center + w1 * (NBS high - center) + w2 * (NBS hourly max - center)
+             + bias[station] + season(day of year) + scale * t(nu)
+       log(scale) = a + b * log(NBM spread) + c * log(1 + disagreement) + extra[station]
+
+   ``center`` and the spread come from NBM's percentile bulletin (NBP); the
+   other two inputs from its short-range one (NBS). Disagreement is the gap
+   between the two bulletins: when they differ, the day is hard to forecast.
 
    This is "EMOS" (ensemble model output statistics), the standard way to
    calibrate a weather ensemble, with fat tails instead of Gaussian ones.
@@ -52,6 +57,12 @@ def center_and_spread(f: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
     return center.to_numpy(float), np.maximum(spread.to_numpy(float), MIN_SPREAD)
 
 
+def nbs_gaps(f: pd.DataFrame, center: np.ndarray) -> np.ndarray:
+    """NBS high and hourly max relative to ``center``; 0 where NBS is missing."""
+    cols = f.reindex(columns=["txn", "t3h_max"]).to_numpy(float)
+    return np.nan_to_num(cols - center[:, None], nan=0.0)
+
+
 def _season_wave(dates: pd.Series) -> np.ndarray:
     angle = 2 * np.pi * pd.to_datetime(dates).dt.dayofyear.to_numpy() / 365.25
     return np.column_stack([np.cos(angle), np.sin(angle)])
@@ -67,6 +78,7 @@ def interval_prob(lo, hi, loc, scale, nu) -> np.ndarray:
 
 @dataclass(frozen=True)
 class Hyper:
+    nbs: bool = True  # use the NBS inputs
     half_life_days: float = 365.0  # weight of a training day halves every this many days
     seasonal: bool = True  # NBM runs cold in winter and warm in spring
     shrink: float = 20.0  # pull of station terms towards zero, in (weighted) days of data
@@ -84,6 +96,8 @@ class HighModel:
     log_scale: np.ndarray
     nu: float
     season: np.ndarray  # coefficients of (cos, sin) of the day of year
+    nbs_weights: np.ndarray  # (w1, w2)
+    disagreement: float
 
     # ------------------------------------------------------------- fitting
     @classmethod
@@ -103,11 +117,13 @@ class HighModel:
 
         # One row of the design matrix per day: location terms, then log-scale terms.
         one_hot = np.eye(k)[idx]
-        loc_x = np.column_stack([np.ones(len(y)), wave * hyper.seasonal, one_hot])
-        scale_x = np.column_stack([np.ones(len(y)), log_spread, one_hot])
+        gaps = nbs_gaps(train, center) * hyper.nbs
+        disagree = np.log1p(np.abs(gaps[:, 0]))
+        loc_x = np.column_stack([np.ones(len(y)), gaps, wave * hyper.seasonal, one_hot])
+        scale_x = np.column_stack([np.ones(len(y)), log_spread, disagree, one_hot])
         n_loc = loc_x.shape[1]
-        pull_loc = np.r_[0.0, np.ones(n_loc - 1)] * hyper.shrink
-        pull_scale = np.r_[0.0, 0.0, np.full(k, SPREAD_PRIOR**-2)] * hyper.shrink
+        pull_loc = np.r_[np.zeros(3), np.ones(n_loc - 3)] * hyper.shrink
+        pull_scale = np.r_[np.zeros(3), np.full(k, SPREAD_PRIOR**-2)] * hyper.shrink
 
         def loss(x: np.ndarray, nu: float) -> tuple[float, np.ndarray]:
             """Penalised negative log likelihood per unit weight, and its gradient."""
@@ -131,15 +147,23 @@ class HighModel:
             x0 = res.x
         _, nu, x = best
         beta, gamma = x[:n_loc], x[n_loc:]
-        return cls(stations, float(beta[0]), beta[3:].copy(), float(gamma[0]), float(gamma[1]),
-                   gamma[2:].copy(), nu, beta[1:3] * hyper.seasonal)
+        return cls(
+            stations=stations, bias0=float(beta[0]), nbs_weights=beta[1:3] * hyper.nbs,
+            season=beta[3:5] * hyper.seasonal, bias=beta[5:], log_scale0=float(gamma[0]),
+            spread_power=float(gamma[1]), disagreement=float(gamma[2]) * hyper.nbs,
+            log_scale=gamma[3:], nu=nu,
+        )
 
     # --------------------------------------------------------- prediction
     def params(self, f: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
         idx = f["station"].map({s: i for i, s in enumerate(self.stations)}).to_numpy()
         center, spread = center_and_spread(f)
-        loc = center + self.bias0 + self.bias[idx] + _season_wave(f["target_date"]) @ self.season
-        return loc, np.exp(self.log_scale0 + self.spread_power * np.log(spread) + self.log_scale[idx])
+        gaps = nbs_gaps(f, center)
+        loc = (center + self.bias0 + gaps @ self.nbs_weights + self.bias[idx]
+               + _season_wave(f["target_date"]) @ self.season)
+        log_scale = (self.log_scale0 + self.spread_power * np.log(spread) + self.log_scale[idx]
+                     + self.disagreement * np.log1p(np.abs(gaps[:, 0])))
+        return loc, np.exp(np.clip(log_scale, -3, 4))
 
     def bracket_probs(self, f: pd.DataFrame, lo: Sequence[float], hi: Sequence[float]) -> np.ndarray:
         """P(lo <= high <= hi), whole degrees, one row of ``f`` per bracket."""

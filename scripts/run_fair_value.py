@@ -20,7 +20,6 @@ from kalshi_trader.models.daily_high import bracket_bounds
 def load(cache: Path) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     forecasts = pd.concat(map(pd.read_parquet, sorted((cache / "nbm").glob("*.parquet"))))
     forecasts["target_date"] = pd.to_datetime(forecasts["target_date"])
-    forecasts["available_at"] = forecasts["available_at"].astype("datetime64[ns, UTC]")
     obs = pd.read_parquet(cache / "observations.parquet").rename(columns={"date": "target_date"})
     obs["target_date"] = pd.to_datetime(obs["target_date"])
 
@@ -45,7 +44,7 @@ def load(cache: Path) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.Data
         for ticker, candles in json.loads(path.read_text()).items():
             parts += [(ticker, ts, bid, ask) for ts, bid, ask, _ in candles]
     quotes = pd.DataFrame(parts, columns=["ticker", "ts", "bid", "ask"])
-    quotes["ts"] = pd.to_datetime(quotes["ts"], unit="s", utc=True).astype("datetime64[ns, UTC]")
+    quotes["ts"] = pd.to_datetime(quotes["ts"], unit="s", utc=True)
     return forecasts, obs, brackets, quotes
 
 
@@ -89,6 +88,7 @@ def main() -> None:
     df.to_parquet(args.cache / "scored.parquet", index=False)
 
     settled = brackets.drop_duplicates("event_ticker").merge(obs, on=["station", "target_date"])
+    settled = settled.dropna(subset=["settled_f"])  # Kalshi left it blank before mid-Jan 2026
     agree = (settled["settled_f"].round() == settled["high_f"]).mean()
     late = df.dropna(subset=["p_blend"])
     base, all_cols = ["p_market", "p_nbm", "p_model"], ["p_market", "p_nbm", "p_model", "p_blend"]
@@ -98,7 +98,7 @@ def main() -> None:
             f"{df['target_date'].max():%Y-%m-%d}, {len(fv.SNAPSHOTS)} snapshots per day. Lower scores are better; "
             "a negative difference means better than the market. Brier is summed over a day's brackets. "
             "Intervals come from resampling calendar dates.",
-            f"The archived station high equals Kalshi's settlement value on {agree:.1%} of days.", ""]
+            f"The archived station high equals Kalshi's settlement value on {agree:.2%} of the {len(settled):,} days that have both.", ""]
     out += ["## All snapshots pooled", "", score_table(df, base).to_markdown(floatfmt=".4f"), "",
             f"With the walk-forward blend (from {late['target_date'].min():%Y-%m-%d}, once it had history to fit on):",
             "", score_table(late, all_cols).to_markdown(floatfmt=".4f"), ""]

@@ -2,8 +2,9 @@
 
 NOAA's NBM is the statistical blend most weather traders start from. Its "NBP"
 text bulletin gives, per station, the mean, standard deviation and five
-percentiles (10/25/50/75/90) of each day's high. NOAA keeps every past bulletin
-in a public S3 bucket, unedited, so we can see what was forecast at the time.
+percentiles (10/25/50/75/90) of each day's high. The "NBS" bulletin of the same run
+adds a single best estimate and temperatures every 3 hours. NOAA keeps every past
+bulletin in a public S3 bucket, unedited, so we can see what was forecast at the time.
 
 Look-ahead protection: each forecast carries ``available_at``, the time its file
 was written to the bucket (S3 ``Last-Modified``), not the nominal run time. A
@@ -18,22 +19,30 @@ ranges: first where it was last time, then by bisection.
 
 from __future__ import annotations
 
+import logging
 import re
 import threading
 from dataclasses import asdict, dataclass
 from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
+from zoneinfo import ZoneInfo
 
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
+
+log = logging.getLogger(__name__)
 
 BUCKET = "https://noaa-nbm-grib2-pds.s3.amazonaws.com"
 CYCLES = (1, 7, 13, 19)  # the runs whose NBP bulletin carries temperature percentiles
 PERCENTILES = {"TXNP1": "p10", "TXNP2": "p25", "TXNP5": "p50", "TXNP7": "p75", "TXNP9": "p90"}
 
 # NOAA dropped the version tag from the header in mid-November 2026.
-_HEADER = re.compile(rb"^ ?(\S+) +NBM +(?:V(\S+) +)?NBP GUIDANCE +(\d+)/(\d+)/(\d+) +(\d\d)00 UTC", re.M)
+_HEADER = re.compile(
+    rb"^ ?(\S+) +NBM +(?:V(\S+) +)?NB[PS] GUIDANCE +(\d+)/(\d+)/(\d+) +(\d\d)00 UTC", re.M
+)
+# Last row we read of each bulletin: a block without it was cut off.
+_LAST_ROW = {"nbp": "TXNP9", "nbs": " TMP"}
 
 
 @dataclass(frozen=True)
@@ -93,8 +102,46 @@ def parse_block(block: str, available_at: datetime, max_days: int = 2) -> list[H
     return out
 
 
+def parse_nbs_block(block: str, tz: str, max_days: int = 2) -> dict[date, dict[str, float]]:
+    """``txn`` and ``t3h_max`` per local day from one station's NBS block.
+
+    NBM's daytime high covers roughly 7 AM to 1 AM Eastern, but Kalshi settles
+    on the whole midnight-to-midnight day (standard time all year). When a cold
+    front arrives at dawn the high is set overnight, outside NBM's window.
+    ``t3h_max`` is the highest 3-hourly temperature inside the settlement day,
+    counting only hours still ahead of the run.
+    """
+    m = _HEADER.search(block.encode())
+    if m is None:
+        raise ValueError("no NBS header")
+    run = datetime(int(m[5]), int(m[3]), int(m[4]), int(m[6]), tzinfo=timezone.utc)
+    lines = {ln[1:4]: ln for ln in block.splitlines()[1:] if len(ln) > 5}
+    if not {"FHR", "TXN", "TMP"} <= lines.keys():
+        raise ValueError(f"{m[1].decode()} {run}: NBS rows missing")
+
+    def cells(name: str) -> dict[int, int]:  # fixed 3-character columns, blanks allowed
+        row, hours = lines[name], lines["FHR"]
+        return {int(hours[i : i + 3]): int(row[i : i + 3])
+                for i in range(5, len(hours), 3)
+                if hours[i : i + 3].strip() and row[i : i + 3].strip()}
+
+    january = datetime(run.year, 1, 1, 12, tzinfo=ZoneInfo(tz))
+    standard = january.utcoffset()
+    out: dict[date, dict[str, float]] = {}
+    for h, temp in cells("TMP").items():
+        day = (run + timedelta(hours=h) + standard).date()
+        slot = out.setdefault(day, {})
+        slot["t3h_max"] = max(temp, slot.get("t3h_max", -999))
+    for h, high in cells("TXN").items():
+        valid = run + timedelta(hours=h)
+        if valid.hour == 0:
+            out.setdefault((valid - timedelta(days=1)).date(), {})["txn"] = high
+    complete = {d: v for d, v in sorted(out.items()) if len(v) == 2}
+    return dict(list(complete.items())[:max_days])
+
+
 class NbmArchive:
-    """Reads single stations out of NBP bulletins with byte-range requests."""
+    """Reads single stations out of NBM text bulletins with byte-range requests."""
 
     def __init__(self, session: requests.Session | None = None, window: int = 24_000) -> None:
         if session is None:
@@ -103,12 +150,12 @@ class NbmArchive:
             session.mount("https://", HTTPAdapter(pool_maxsize=64, max_retries=retry))
         self.session = session
         self.window = window
-        self._last_offset: dict[tuple[str, int], int] = {}
+        self._last_offset: dict[tuple[str, str, int], int] = {}
         self._lock = threading.Lock()
 
     @staticmethod
-    def url(day: date, cycle: int) -> str:
-        return f"{BUCKET}/blend.{day:%Y%m%d}/{cycle:02d}/text/blend_nbptx.t{cycle:02d}z"
+    def url(day: date, cycle: int, product: str = "nbp") -> str:
+        return f"{BUCKET}/blend.{day:%Y%m%d}/{cycle:02d}/text/blend_{product}tx.t{cycle:02d}z"
 
     def _range(self, url: str, start: int) -> tuple[bytes, int, datetime] | None:
         """(bytes, file size, upload time) or None if the file does not exist."""
@@ -125,9 +172,12 @@ class NbmArchive:
         size = int(r.headers["Content-Range"].split("/")[1])
         return r.content, size, parsedate_to_datetime(r.headers["Last-Modified"])
 
-    def block(self, station: str, day: date, cycle: int) -> tuple[str, datetime] | None:
+    def block(
+        self, station: str, day: date, cycle: int, product: str = "nbp"
+    ) -> tuple[str, datetime] | None:
         """Raw text of one station's block and its upload time."""
-        url, key, sid = self.url(day, cycle), (station, cycle), station.encode()
+        url, sid = self.url(day, cycle, product), station.encode()
+        key = (product, station, cycle)
         with self._lock:
             guess = self._last_offset.get(key)
         lo, hi = 0, None
@@ -146,7 +196,7 @@ class NbmArchive:
                     continue
                 end = heads[i + 1][1] - pos if i + 1 < len(heads) else None
                 text = data[off - pos : end].decode("ascii", "replace")
-                if end is None and "TXNP9" not in text.rsplit("\n", 1)[0]:
+                if end is None and _LAST_ROW[product] not in text.rsplit("\n", 1)[0]:
                     if pos == off:
                         return None  # the file itself ends mid-block
                     pos = off  # block cut by the window: re-read from its start
@@ -172,10 +222,21 @@ class NbmArchive:
                     pos = lo
         return None
 
-    def forecasts(self, station: str, day: date, cycle: int) -> list[HighForecast]:
+    def forecasts(self, station: str, tz: str, day: date, cycle: int) -> list[dict]:
+        """One record per target day, NBS columns included (None if unavailable)."""
         got = self.block(station, day, cycle)
-        return [] if got is None else parse_block(*got)
-
-
-def to_record(f: HighForecast) -> dict:
-    return asdict(f)
+        if got is None:
+            return []
+        records = [asdict(f) for f in parse_block(*got)]
+        nbs = self.block(station, day, cycle, "nbs")
+        extra: dict[date, dict[str, float]] = {}
+        if nbs is not None:
+            try:
+                extra = parse_nbs_block(nbs[0], tz)
+            except ValueError as exc:
+                log.warning("skipping NBS: %s", exc)
+        for r in records:
+            r.update({"txn": None, "t3h_max": None, **extra.get(r["target_date"], {})})
+            if extra:  # usable only once both files were up
+                r["available_at"] = max(r["available_at"], nbs[1])
+        return records

@@ -8,7 +8,7 @@ import pytest
 
 from kalshi_trader.analysis import fair_value as fv
 from kalshi_trader.data.kalshi_client import _retry_delay, candle_quotes
-from kalshi_trader.data.nbm import parse_block
+from kalshi_trader.data.nbm import parse_block, parse_nbs_block
 from kalshi_trader.models.daily_high import (
     HighModel, bracket_bounds, interval_prob, raw_nbm_probs,
 )
@@ -41,6 +41,35 @@ def test_parse_block_picks_highs_and_local_day(header):
 def test_parse_block_rejects_truncated_bulletin():
     with pytest.raises(ValueError):
         parse_block(BLOCK.split(" TXNP5")[0], UP)
+
+
+NBS = """ KNYC    NBM V4.2 NBS GUIDANCE    1/03/2025  0700 UTC
+ DT /JAN   3      /JAN   4                /JAN   5
+ UTC  12 15 18 21 00 03 06 09 12 15 18 21 00 03 06
+ FHR  05 08 11 14 17 20 23 26 29 32 35 38 41 44 47
+ TXN              39          28          34
+ TMP  41 34 37 37 36 34 32 30 29 31 34 33 32 30 29
+"""
+
+
+def test_nbs_max_covers_the_settlement_day_not_just_daytime():
+    got = parse_nbs_block(NBS, "America/New_York")
+    # Jan 3: the 41 at 12 UTC (7 AM) beats every afternoon value and counts
+    assert got[date(2025, 1, 3)] == {"t3h_max": 41, "txn": 39}
+    # Jan 4 starts at 05 UTC, so the 34 at 03 UTC belongs to Jan 3
+    assert got[date(2025, 1, 4)] == {"t3h_max": 34, "txn": 34}
+
+
+def test_nbs_day_boundary_ignores_daylight_saving():
+    # 04 UTC in July is midnight EDT but 11 PM EST, still the previous climate day
+    block = """ KNYC    NBM V5.0 NBS GUIDANCE    7/03/2025  0100 UTC
+ DT /JUL   3
+ UTC  04 05 00
+ FHR  03 04 23
+ TXN        88
+ TMP  95 80 85
+"""
+    assert parse_nbs_block(block, "America/New_York")[date(2025, 7, 3)] == {"t3h_max": 85, "txn": 88}
 
 
 def test_candle_quotes_reads_live_and_archived_field_names():
@@ -108,6 +137,17 @@ def test_bracket_bounds_match_kalshi_wording():
     assert bracket_bounds({"strike_type": "greater", "floor_strike": 82}) == (83, np.inf)
     assert bracket_bounds({"strike_type": "less", "cap_strike": 75}) == (-np.inf, 74)
     assert bracket_bounds({"strike_type": "between", "floor_strike": 81, "cap_strike": 82}) == (81, 82)
+
+
+def test_model_learns_to_use_nbs_and_survives_its_absence():
+    h = _history(700)
+    h["txn"] = h["high_f"] + np.random.default_rng(1).normal(0, 1, len(h)).round()
+    h["t3h_max"] = h["txn"] - 1
+    m = HighModel.fit(h)
+    err = np.abs(m.params(h)[0] - h["high_f"]).mean()
+    blind = h.assign(txn=np.nan, t3h_max=np.nan)
+    assert err < 1.2 < np.abs(m.params(blind)[0] - h["high_f"]).mean() < 4
+    assert np.isfinite(HighModel.fit(blind).params(blind)[1]).all()
 
 
 # --------------------------------------------------------------- evaluation
