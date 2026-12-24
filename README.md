@@ -59,6 +59,30 @@ Method and limits: [`docs/paper_simulator.md`](docs/paper_simulator.md).
 **Status:** built and tested. It needs several weeks of recording before the P&L
 means anything.
 
+## Milestone 3: can a forecast model beat the price?
+
+A calibrated model turns NOAA forecasts into a probability for each temperature
+bracket, and is scored against Kalshi's own bid/ask at the same moment, using only
+forecasts already published by then. Method: [`docs/fair_value_model.md`](docs/fair_value_model.md).
+
+**Results** (2,589 city-days, Dec 2025 to Dec 2026, walk-forward; full tables in
+[`reports/weather_fair_value.md`](reports/weather_fair_value.md)):
+
+| | Brier (lower is better) | Average miss, evening before |
+|:--|--:|--:|
+| NOAA forecast as published | 0.748 | 2.01F |
+| Our model | 0.717 | 1.85F |
+| **Kalshi price** | **0.621** | **1.51F** |
+
+* **The market wins, clearly.** In all 7 cities, all 13 months, all 4 times of day.
+  Buying whenever the model saw value would have lost 1.6c per contract
+  (95% CI -2.1c to -1.1c).
+* **The model adds nothing to the price.** Blending the two is no better than
+  the price corrected for its own bias (Brier +0.0013, 95% CI -0.0004 to +0.0030).
+* **The bias itself is real.** Brackets priced around 3c happened 1.9% of the
+  time, which agrees with Milestone 1. Taking the other side at the quote earned
+  +0.6c per contract, not distinguishable from zero (95% CI -0.1c to +1.4c).
+
 ## Reproduce
 
 ```bash
@@ -75,6 +99,15 @@ python scripts/record_weather.py             # leave running; saves to data/live
 python scripts/run_paper.py                  # writes reports/weather_paper.md
 ```
 
+Fair-value model:
+
+```bash
+python scripts/fetch_fair_value_data.py observations
+python scripts/fetch_fair_value_data.py forecasts    # ~10 min, NOAA's public archive
+python scripts/fetch_fair_value_data.py markets      # 1-2 h, rate limited, resumable
+python scripts/run_fair_value.py                     # writes reports/weather_fair_value.md
+```
+
 Only public, unauthenticated Kalshi endpoints are used. The client
 ([`kalshi_client.py`](src/kalshi_trader/data/kalshi_client.py)) handles
 Kalshi's split between live endpoints and the historical archive.
@@ -82,7 +115,8 @@ Kalshi's split between live endpoints and the historical archive.
 ## Layout
 
 ```
-src/kalshi_trader/data/       API client
+src/kalshi_trader/data/       API client, NOAA forecast archive
+src/kalshi_trader/models/     fair-value models
 src/kalshi_trader/analysis/   research analyses (pure functions, tested)
 src/kalshi_trader/paper/      live recorder, simulated exchange, strategy, kill switch
 scripts/                      CLI entry points
